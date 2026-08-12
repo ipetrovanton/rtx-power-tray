@@ -1,0 +1,26 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="RTX Power Tray" Manufacturer="Anton Petrov" Version="1.0.3" UpgradeCode="{3D1E743D-B3B8-4EAF-816D-6841B6179B68}" Scope="perMachine">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of RTX Power Tray is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="ProgramFiles6432Folder">
+      <Directory Id="INSTALLFOLDER" Name="RTX Power Tray">
+        <Component Id="ApplicationComponent" Guid="{72E43071-B2FB-458C-8591-EC0516FF7B1F}">
+          <File Id="TrayExecutable" Source="dist\RtxPowerTray.exe" KeyPath="yes">
+            <Shortcut Id="LaunchApplication" Name="RTX Power Tray" Directory="ApplicationProgramsFolder" Advertise="yes" WorkingDirectory="INSTALLFOLDER" />
+          </File>
+          <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
+          <RemoveFolder Id="RemoveApplicationProgramsFolder" Directory="ApplicationProgramsFolder" On="uninstall" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ApplicationProgramsFolder" Name="RTX Power Tray" />
+    </StandardDirectory>
+
+    <Feature Id="MainFeature" Title="RTX Power Tray" Level="1">
+      <ComponentRef Id="ApplicationComponent" />
+    </Feature>
+  </Package>
+</Wix>
