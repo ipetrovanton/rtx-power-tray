@@ -60,7 +60,7 @@ The build creates:
 
 ```text
 dist\RtxPowerTray.exe
-dist\RtxPowerTray-1.0.0.msi
+dist\RtxPowerTray-1.0.4.msi
 ```
 
 ## License

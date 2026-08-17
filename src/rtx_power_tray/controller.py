@@ -10,6 +10,8 @@ from dataclasses import dataclass
 GPU_INSTANCE_ID = r"PCI\VEN_10DE&DEV_249C&SUBSYS_22E417AA&REV_A1\4&33F38E31&0&0008"
 GPU_NAME = "NVIDIA GeForce RTX 3080 Laptop GPU"
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+QUERY_TIMEOUT_S = 10
+ELEVATED_TIMEOUT_S = 60
 
 
 class ControllerError(RuntimeError):
@@ -71,15 +73,19 @@ $adapter = Get-CimInstance Win32_VideoController | Where-Object {{ $_.Name -eq '
         )
 
     def loaded_models(self) -> tuple[str, ...]:
-        result = subprocess.run(
-            ["ollama", "ps"],
-            capture_output=True,
-            creationflags=CREATE_NO_WINDOW,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
-        )
+        try:
+            result = subprocess.run(
+                ["ollama", "ps"],
+                capture_output=True,
+                creationflags=CREATE_NO_WINDOW,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+                timeout=QUERY_TIMEOUT_S,
+            )
+        except subprocess.TimeoutExpired:
+            return ()
         if result.returncode:
             return ()
         lines = [line.strip() for line in result.stdout.splitlines()[1:] if line.strip()]
@@ -116,15 +122,19 @@ $adapter = Get-CimInstance Win32_VideoController | Where-Object {{ $_.Name -eq '
         raise ControllerError(f"RTX не перешла в состояние {expected_status} за 30 секунд.")
 
     def _powershell_json(self, script: str) -> dict[str, object]:
-        result = subprocess.run(
-            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
-            capture_output=True,
-            creationflags=CREATE_NO_WINDOW,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
-        )
+        try:
+            result = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+                capture_output=True,
+                creationflags=CREATE_NO_WINDOW,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+                timeout=QUERY_TIMEOUT_S,
+            )
+        except subprocess.TimeoutExpired as error:
+            raise ControllerError(f"Таймаут PowerShell: {error}") from error
         if result.returncode:
             raise ControllerError(result.stderr.strip() or "Не удалось прочитать статус RTX.")
         return json.loads(result.stdout)
@@ -138,32 +148,40 @@ $adapter = Get-CimInstance Win32_VideoController | Where-Object {{ $_.Name -eq '
             f"-ArgumentList '-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand {encoded_script}'; "
             "exit $process.ExitCode"
         )
-        result = subprocess.run(
-            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
-            capture_output=True,
-            creationflags=CREATE_NO_WINDOW,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
-        )
+        try:
+            result = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
+                capture_output=True,
+                creationflags=CREATE_NO_WINDOW,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+                timeout=ELEVATED_TIMEOUT_S,
+            )
+        except subprocess.TimeoutExpired as error:
+            raise ControllerError(f"Таймаут PowerShell с повышением прав: {error}") from error
         if result.returncode:
             raise ControllerError(result.stderr.strip() or "Операция RTX отменена или завершилась с ошибкой.")
 
     def _telemetry(self) -> Telemetry | None:
-        result = subprocess.run(
-            [
-                "nvidia-smi",
-                "--query-gpu=pstate,power.draw,temperature.gpu,utilization.gpu,memory.used",
-                "--format=csv,noheader,nounits",
-            ],
-            capture_output=True,
-            creationflags=CREATE_NO_WINDOW,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
-        )
+        try:
+            result = subprocess.run(
+                [
+                    "nvidia-smi",
+                    "--query-gpu=pstate,power.draw,temperature.gpu,utilization.gpu,memory.used",
+                    "--format=csv,noheader,nounits",
+                ],
+                capture_output=True,
+                creationflags=CREATE_NO_WINDOW,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+                timeout=QUERY_TIMEOUT_S,
+            )
+        except subprocess.TimeoutExpired:
+            return None
         if result.returncode or not result.stdout.strip():
             return None
         row = next(csv.reader([result.stdout.splitlines()[0]], skipinitialspace=True))
