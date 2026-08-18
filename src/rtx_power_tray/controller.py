@@ -7,6 +7,19 @@ import subprocess
 import time
 from dataclasses import dataclass
 
+from .power_limit import (
+    LENOVO_AC_THERMAL_ITEM,
+    LENOVO_MAX_PERFORMANCE,
+    PowerLimits,
+    build_lenovo_max_performance_script,
+    build_nvidia_smi_command,
+    limits_meet_target,
+    nvidia_smi_apply_succeeded,
+    parse_lenovo_bios_settings,
+    parse_nvidia_smi_power_query,
+)
+from .settings import DEFAULT_POWER_LIMIT_W, ensure_power_limit_default, get_power_limit_watts
+
 GPU_INSTANCE_ID = r"PCI\VEN_10DE&DEV_249C&SUBSYS_22E417AA&REV_A1\4&33F38E31&0&0008"
 GPU_NAME = "NVIDIA GeForce RTX 3080 Laptop GPU"
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -40,6 +53,8 @@ class DeviceStatus:
     display_active: bool
     telemetry: Telemetry | None
     loaded_models: tuple[str, ...]
+    power_limits: PowerLimits | None = None
+    target_power_w: int = DEFAULT_POWER_LIMIT_W
 
     @property
     def is_enabled(self) -> bool:
@@ -70,6 +85,8 @@ $adapter = Get-CimInstance Win32_VideoController | Where-Object {{ $_.Name -eq '
             display_active=bool(data["displayActive"]),
             telemetry=self._telemetry(),
             loaded_models=self.loaded_models(),
+            power_limits=self.power_limits(),
+            target_power_w=get_power_limit_watts(),
         )
 
     def loaded_models(self) -> tuple[str, ...]:
@@ -111,7 +128,108 @@ $adapter = Get-CimInstance Win32_VideoController | Where-Object {{ $_.Name -eq '
         self._elevated_powershell(
             f"Enable-PnpDevice -InstanceId '{GPU_INSTANCE_ID}' -Confirm:$false"
         )
-        return self._wait_for_status("OK")
+        status = self._wait_for_status("OK")
+        self.ensure_power_limit()
+        return self.status()
+
+    def power_limits(self) -> PowerLimits | None:
+        try:
+            result = subprocess.run(
+                ["nvidia-smi", "-q", "-d", "POWER"],
+                capture_output=True,
+                creationflags=CREATE_NO_WINDOW,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+                timeout=QUERY_TIMEOUT_S,
+            )
+        except subprocess.TimeoutExpired:
+            return None
+        if result.returncode or not result.stdout.strip():
+            return None
+        limits = parse_nvidia_smi_power_query(result.stdout)
+        if limits.current_w is None and limits.max_w is None:
+            return None
+        return limits
+
+    def ensure_power_limit(self, watts: int | None = None) -> DeviceStatus:
+        target = ensure_power_limit_default() if watts is None else watts
+        from .settings import set_power_limit_watts
+
+        target = set_power_limit_watts(target)
+        limits = self.power_limits()
+        if not (limits and limits_meet_target(limits, target)):
+            self._apply_nvidia_smi_power_limit(target)
+        try:
+            self._ensure_lenovo_max_performance()
+        except ControllerError:
+            pass
+        return self.status()
+
+    def _apply_nvidia_smi_power_limit(self, watts: int) -> bool:
+        command = build_nvidia_smi_command(watts)
+        try:
+            result = subprocess.run(
+                command,
+                capture_output=True,
+                creationflags=CREATE_NO_WINDOW,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+                timeout=QUERY_TIMEOUT_S,
+            )
+        except subprocess.TimeoutExpired:
+            return False
+        if result.returncode == 0 and nvidia_smi_apply_succeeded(result.stdout, result.stderr):
+            return True
+        try:
+            self._elevated_powershell(" ".join(command))
+        except ControllerError:
+            return False
+        try:
+            result = subprocess.run(
+                command,
+                capture_output=True,
+                creationflags=CREATE_NO_WINDOW,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+                timeout=QUERY_TIMEOUT_S,
+            )
+        except subprocess.TimeoutExpired:
+            return False
+        return result.returncode == 0 and nvidia_smi_apply_succeeded(result.stdout, result.stderr)
+
+    def _ensure_lenovo_max_performance(self) -> None:
+        current = self._lenovo_ac_thermal_mode()
+        if current == LENOVO_MAX_PERFORMANCE:
+            return
+        self._elevated_powershell(build_lenovo_max_performance_script())
+
+    def _lenovo_ac_thermal_mode(self) -> str | None:
+        script = (
+            "Get-CimInstance -Namespace root\\wmi -ClassName Lenovo_BiosSetting | "
+            "ForEach-Object { [string]$_.CurrentSetting }"
+        )
+        try:
+            result = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+                capture_output=True,
+                creationflags=CREATE_NO_WINDOW,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+                timeout=QUERY_TIMEOUT_S,
+            )
+        except subprocess.TimeoutExpired:
+            return None
+        if result.returncode:
+            return None
+        return parse_lenovo_bios_settings(result.stdout).get(LENOVO_AC_THERMAL_ITEM)
 
     def _wait_for_status(self, expected_status: str) -> DeviceStatus:
         for _ in range(15):

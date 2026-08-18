@@ -26,6 +26,10 @@ class MainWindow(QWidget):
         ensure_startup_default()
         self.controller = controller
         self.current_status: DeviceStatus | None = None
+        try:
+            self.controller.ensure_power_limit()
+        except ControllerError:
+            pass
         self.setWindowTitle("RTX Power Tray")
         self.setMinimumWidth(360)
 
@@ -125,6 +129,13 @@ class MainWindow(QWidget):
                 f"GPU: {status.telemetry.utilization_percent:.0f}% · "
                 f"VRAM {status.telemetry.memory_mib:.0f} MiB"
             )
+        current = status.power_limits.current_w if status.power_limits else None
+        maximum = status.power_limits.max_w if status.power_limits else None
+        current_text = f"{current:.0f}" if current is not None else "—"
+        maximum_text = f"{maximum:.0f}" if maximum is not None else "—"
+        details.append(
+            f"TGP: {current_text} / {maximum_text} Вт · цель {status.target_power_w} Вт"
+        )
         if status.display_active:
             details.append("RTX обслуживает активный дисплей")
 

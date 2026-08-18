@@ -1,5 +1,5 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-  <Package Name="RTX Power Tray" Manufacturer="Anton Petrov" Version="1.0.4" UpgradeCode="{3D1E743D-B3B8-4EAF-816D-6841B6179B68}" Scope="perMachine">
+  <Package Name="RTX Power Tray" Manufacturer="Anton Petrov" Version="1.0.5" UpgradeCode="{3D1E743D-B3B8-4EAF-816D-6841B6179B68}" Scope="perMachine">
     <MajorUpgrade DowngradeErrorMessage="A newer version of RTX Power Tray is already installed." />
     <MediaTemplate EmbedCab="yes" />
 

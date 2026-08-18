@@ -1,6 +1,6 @@
 # RTX Power Tray
 
-RTX Power Tray is a Windows tray application for explicit control of a discrete NVIDIA RTX device on hybrid-graphics laptops. It shows device status, driver version, power draw, temperature, Ollama model state, and provides safe Enable/Disable actions.
+RTX Power Tray is a Windows tray application for explicit control of a discrete NVIDIA RTX device on hybrid-graphics laptops. It shows device status, driver version, power draw, TGP, temperature, Ollama model state, and provides safe Enable/Disable actions. On startup and after enabling the GPU it pins a 100 W TGP target.
 
 ## What it does
 
@@ -9,7 +9,9 @@ RTX Power Tray is a Windows tray application for explicit control of a discrete 
 - disables the RTX device when it is not needed for games or local GPU workloads;
 - enables the RTX device before a game or Ollama workload;
 - blocks disabling when NVIDIA drives an active display or Ollama has a loaded model;
-- requests UAC confirmation only for device enable and disable operations.
+- pins a 100 W TGP target in the current-user registry and reapplies it on launch and after Enable RTX;
+- tries `nvidia-smi -pl 100`, then Lenovo `AdaptiveThermalManagementAC=MaximizePerformance` so Dynamic Boost can use the 100 W ceiling;
+- requests UAC confirmation for device enable/disable and for the one-time Lenovo thermal-mode change.
 
 The application is designed for the following device instance:
 
@@ -19,7 +21,7 @@ PCI\VEN_10DE&DEV_249C&SUBSYS_22E417AA&REV_A1\4&33F38E31&0&0008
 
 ## Installation
 
-1. Download `RtxPowerTray-1.0.3.msi` from the repository releases.
+1. Download `RtxPowerTray-1.0.5.msi` from the repository releases.
 2. Run the MSI and complete the per-user installation.
 3. Open **RTX Power Tray** from the Start menu.
 4. The application appears in the notification area and configures startup for the current user.
@@ -36,6 +38,7 @@ The MSI release is not Authenticode-signed. Windows may show a publisher or repu
 - **Enable RTX**: use before starting Ollama with a model, a game, or another CUDA workload.
 - **Start with Windows**: controls the current-user startup entry.
 - **Refresh**: immediately updates the device state and telemetry.
+- **TGP 100 W**: stored as the pinned target. The tray reapplies it automatically; `nvidia-smi -pl` is attempted first. On this ThinkPad the driver may reject `-pl` in WDDM scope, so the app also sets Lenovo AC thermal management to Maximize Performance.
 
 Disabling the RTX device is a reversible Windows Plug and Play operation. It does not uninstall the driver or change firmware settings. Do not disable it while an external display is attached through the RTX, while a game is running, or while a model is loaded in Ollama.
 
@@ -60,7 +63,7 @@ The build creates:
 
 ```text
 dist\RtxPowerTray.exe
-dist\RtxPowerTray-1.0.4.msi
+dist\RtxPowerTray-1.0.5.msi
 ```
 
 ## License
