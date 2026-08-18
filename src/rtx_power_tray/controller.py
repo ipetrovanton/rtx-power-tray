@@ -182,25 +182,6 @@ $adapter = Get-CimInstance Win32_VideoController | Where-Object {{ $_.Name -eq '
             )
         except subprocess.TimeoutExpired:
             return False
-        if result.returncode == 0 and nvidia_smi_apply_succeeded(result.stdout, result.stderr):
-            return True
-        try:
-            self._elevated_powershell(" ".join(command))
-        except ControllerError:
-            return False
-        try:
-            result = subprocess.run(
-                command,
-                capture_output=True,
-                creationflags=CREATE_NO_WINDOW,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                check=False,
-                timeout=QUERY_TIMEOUT_S,
-            )
-        except subprocess.TimeoutExpired:
-            return False
         return result.returncode == 0 and nvidia_smi_apply_succeeded(result.stdout, result.stderr)
 
     def _ensure_lenovo_max_performance(self) -> None:

@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from .controller import ControllerError, DeviceStatus, RtxController, SafetyError
-from .startup import ensure_startup_default, is_startup_enabled, set_startup_enabled
+from .startup import ensure_startup_default, is_startup_enabled, promote_tray_icon, set_startup_enabled
 
 
 class MainWindow(QWidget):
@@ -26,10 +26,6 @@ class MainWindow(QWidget):
         ensure_startup_default()
         self.controller = controller
         self.current_status: DeviceStatus | None = None
-        try:
-            self.controller.ensure_power_limit()
-        except ControllerError:
-            pass
         self.setWindowTitle("RTX Power Tray")
         self.setMinimumWidth(360)
 
@@ -55,8 +51,13 @@ class MainWindow(QWidget):
         layout.addWidget(self.autostart_button)
 
         self.tray = QSystemTrayIcon(self)
+        self.tray.setIcon(self._status_icon(QColor("#6b7280")))
+        self.tray.setToolTip("RTX Power Tray")
         self.tray.setContextMenu(self._create_tray_menu())
         self.tray.activated.connect(self._handle_tray_activation)
+        self.tray.show()
+        promote_tray_icon()
+        QTimer.singleShot(1500, promote_tray_icon)
 
         self.disable_button.clicked.connect(lambda: self._run_action(self.controller.disable))
         self.enable_button.clicked.connect(lambda: self._run_action(self.controller.enable))
@@ -67,7 +68,7 @@ class MainWindow(QWidget):
         self.refresh_timer.setInterval(5000)
         self.refresh_timer.timeout.connect(self.refresh_status)
         self.refresh_timer.start()
-        self.refresh_status()
+        QTimer.singleShot(0, self._finish_startup)
 
     def _create_tray_menu(self) -> QMenu:
         menu = QMenu(self)
@@ -96,6 +97,13 @@ class MainWindow(QWidget):
         menu.addSeparator()
         menu.addAction(quit_action)
         return menu
+
+    def _finish_startup(self) -> None:
+        try:
+            self.controller.ensure_power_limit()
+        except ControllerError:
+            pass
+        self.refresh_status()
 
     def refresh_status(self) -> None:
         try:
@@ -195,6 +203,10 @@ class MainWindow(QWidget):
     def _show_error(self, message: str) -> None:
         self.summary_label.setText("Не удалось получить статус RTX")
         self.details_label.setText(message)
+        icon = self._status_icon(QColor("#b91c1c"))
+        self.tray.setIcon(icon)
+        self.tray.setToolTip(message)
+        self.tray.show()
         self.tray.showMessage("RTX Power Tray", message, QSystemTrayIcon.MessageIcon.Warning, 5000)
 
     @staticmethod

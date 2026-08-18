@@ -21,7 +21,7 @@ PCI\VEN_10DE&DEV_249C&SUBSYS_22E417AA&REV_A1\4&33F38E31&0&0008
 
 ## Installation
 
-1. Download `RtxPowerTray-1.0.5.msi` from the repository releases.
+1. Download `RtxPowerTray-1.0.6.msi` from the repository releases.
 2. Run the MSI and complete the per-user installation.
 3. Open **RTX Power Tray** from the Start menu.
 4. The application appears in the notification area and configures startup for the current user.
@@ -63,7 +63,7 @@ The build creates:
 
 ```text
 dist\RtxPowerTray.exe
-dist\RtxPowerTray-1.0.5.msi
+dist\RtxPowerTray-1.0.6.msi
 ```
 
 ## License

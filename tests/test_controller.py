@@ -7,6 +7,13 @@ import pytest
 from rtx_power_tray.controller import DeviceStatus, RtxController, Telemetry
 
 
+from rtx_power_tray.startup import promote_tray_icon
+
+
+def test_promote_tray_icon_is_safe_without_notify_settings() -> None:
+    promote_tray_icon()
+
+
 def test_device_status_is_enabled_only_for_ok() -> None:
     enabled = DeviceStatus("OK", "CM_PROB_NONE", None, None, False, None, ())
     disabled = DeviceStatus("Error", "CM_PROB_DISABLED", None, None, False, None, ())

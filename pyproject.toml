@@ -1,6 +1,6 @@
 [project]
 name = "rtx-power-tray"
-version = "1.0.5"
+version = "1.0.6"
 description = "Windows tray controls for a discrete NVIDIA RTX device"
 readme = "README.md"
 requires-python = ">=3.12,<3.15"

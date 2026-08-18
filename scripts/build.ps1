@@ -19,4 +19,4 @@ if (-not (Test-Path $wixExecutable)) {
 }
 
 uv run pyinstaller --noconfirm --clean --onefile --windowed --name RtxPowerTray --paths src run.py
-& $wixExecutable build -arch x64 -o dist\RtxPowerTray-1.0.5.msi installer\product.wxs
+& $wixExecutable build -arch x64 -o dist\RtxPowerTray-1.0.6.msi installer\product.wxs
