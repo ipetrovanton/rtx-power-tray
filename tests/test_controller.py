@@ -35,21 +35,19 @@ def test_telemetry_parses_nvidia_smi_output(monkeypatch: pytest.MonkeyPatch) -> 
     assert captured["creationflags"] == subprocess.CREATE_NO_WINDOW
 
 
-def test_elevated_powershell_hides_the_console(monkeypatch: pytest.MonkeyPatch) -> None:
-    captured: dict[str, object] = {}
+@pytest.mark.parametrize("enabled, verb", [(True, "/enable-device"), (False, "/disable-device")])
+def test_elevation_only_targets_the_given_instance_and_hides_the_console(monkeypatch, enabled, verb):
+    from rtx_power_tray import windows
 
-    def run(*args, **kwargs):
-        captured["args"] = args
-        captured.update(kwargs)
-        return subprocess.CompletedProcess(args, 0, "", "")
+    def launch(info):
+        assert info.lpFile.lower().endswith(r"\system32\pnputil.exe")
+        assert info.lpParameters == verb + r' "PCI\VEN_10DE&DEV_249C\dev"'
+        assert info.lpVerb == "runas"
+        assert info.nShow == 0
+        return 5
 
-    monkeypatch.setattr(subprocess, "run", run)
-
-    RtxController()._elevated_powershell("Write-Output 'ok'")
-
-    command = captured["args"][0][4]
-    assert "-WindowStyle Hidden" in command
-    assert captured["creationflags"] == subprocess.CREATE_NO_WINDOW
+    monkeypatch.setattr(windows, "_run_elevated", launch)
+    assert windows.set_device_enabled(r"PCI\VEN_10DE&DEV_249C\dev", enabled) == 5
 
 
 def test_telemetry_is_none_when_rtx_is_disabled(monkeypatch: pytest.MonkeyPatch) -> None:

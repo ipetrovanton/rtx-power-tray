@@ -1,30 +1,25 @@
 from __future__ import annotations
 
-import base64
 import csv
-import json
+import math
 import subprocess
 import time
 from dataclasses import dataclass
 
+from . import windows
 from .power_limit import (
-    LENOVO_AC_THERMAL_ITEM,
-    LENOVO_MAX_PERFORMANCE,
     PowerLimits,
-    build_lenovo_max_performance_script,
     build_nvidia_smi_command,
     limits_meet_target,
     nvidia_smi_apply_succeeded,
-    parse_lenovo_bios_settings,
     parse_nvidia_smi_power_query,
 )
 from .settings import DEFAULT_POWER_LIMIT_W, ensure_power_limit_default, get_power_limit_watts
 
 GPU_INSTANCE_ID = r"PCI\VEN_10DE&DEV_249C&SUBSYS_22E417AA&REV_A1\4&33F38E31&0&0008"
-GPU_NAME = "NVIDIA GeForce RTX 3080 Laptop GPU"
-CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-QUERY_TIMEOUT_S = 10
-ELEVATED_TIMEOUT_S = 60
+CREATE_NO_WINDOW = subprocess.CREATE_NO_WINDOW
+QUERY_TIMEOUT_S = 3
+SWITCH_TIMEOUT_S = 30
 
 
 class ControllerError(RuntimeError):
@@ -50,9 +45,9 @@ class DeviceStatus:
     problem: str
     driver_version: str | None
     driver_inf: str | None
-    display_active: bool
+    display_active: bool | None
     telemetry: Telemetry | None
-    loaded_models: tuple[str, ...]
+    loaded_models: tuple[str, ...] | None
     power_limits: PowerLimits | None = None
     target_power_w: int = DEFAULT_POWER_LIMIT_W
 
@@ -60,234 +55,140 @@ class DeviceStatus:
     def is_enabled(self) -> bool:
         return self.status == "OK"
 
+    @property
+    def is_disabled(self) -> bool:
+        return self.problem == "CM_PROB_DISABLED"
+
+
+def _query(command: list[str]) -> str | None:
+    try:
+        result = subprocess.run(
+            command, capture_output=True, creationflags=CREATE_NO_WINDOW, text=True,
+            encoding="utf-8", errors="replace", check=False, timeout=QUERY_TIMEOUT_S,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return result.stdout.strip() if result.returncode == 0 else None
+
 
 class RtxController:
-    def status(self) -> DeviceStatus:
-        data = self._powershell_json(
-            f"""
-$device = Get-PnpDevice -InstanceId '{GPU_INSTANCE_ID}'
-$driver = Get-CimInstance Win32_PnPSignedDriver | Where-Object {{ $_.DeviceName -eq '{GPU_NAME}' }} | Select-Object -First 1
-$adapter = Get-CimInstance Win32_VideoController | Where-Object {{ $_.Name -eq '{GPU_NAME}' }} | Select-Object -First 1
-[pscustomobject]@{{
-    status = $device.Status
-    problem = [string]$device.Problem
-    driverVersion = if ($driver) {{ $driver.DriverVersion }} else {{ $null }}
-    driverInf = if ($driver) {{ $driver.InfName }} else {{ $null }}
-    displayActive = $null -ne $adapter.CurrentHorizontalResolution
-}} | ConvertTo-Json -Compress
-"""
-        )
+    @staticmethod
+    def _problem() -> int:
+        try:
+            return windows.device_problem(GPU_INSTANCE_ID)
+        except OSError as error:
+            raise ControllerError(str(error)) from error
+
+    def status(self, *, details: bool = True) -> DeviceStatus:
+        return self._snapshot(self._problem(), details)
+
+    def _snapshot(self, problem: int, details: bool) -> DeviceStatus:
+        if problem == windows.NOT_STARTED:
+            raise ControllerError("Драйвер RTX ещё не запущен.")
+        if problem not in (0, windows.CM_PROB_DISABLED):
+            raise ControllerError(f"Ошибка устройства RTX в Windows (код {problem}).")
+        enabled = problem == 0
+        query = enabled and details
+        version, inf = windows.driver_info(GPU_INSTANCE_ID)
+        try:
+            target = get_power_limit_watts()
+        except OSError:
+            target = DEFAULT_POWER_LIMIT_W
         return DeviceStatus(
-            status=data["status"],
-            problem=data["problem"],
-            driver_version=data.get("driverVersion"),
-            driver_inf=data.get("driverInf"),
-            display_active=bool(data["displayActive"]),
-            telemetry=self._telemetry(),
-            loaded_models=self.loaded_models(),
-            power_limits=self.power_limits(),
-            target_power_w=get_power_limit_watts(),
+            status="OK" if enabled else "Error",
+            problem="CM_PROB_NONE" if enabled else "CM_PROB_DISABLED",
+            driver_version=version,
+            driver_inf=inf,
+            display_active=windows.nvidia_display_active() if query else (None if enabled else False),
+            telemetry=self._telemetry() if query else None,
+            loaded_models=self.loaded_models() if query else None,
+            power_limits=self.power_limits() if query else None,
+            target_power_w=target,
         )
 
-    def loaded_models(self) -> tuple[str, ...]:
-        try:
-            result = subprocess.run(
-                ["ollama", "ps"],
-                capture_output=True,
-                creationflags=CREATE_NO_WINDOW,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                check=False,
-                timeout=QUERY_TIMEOUT_S,
-            )
-        except subprocess.TimeoutExpired:
-            return ()
-        if result.returncode:
-            return ()
-        lines = [line.strip() for line in result.stdout.splitlines()[1:] if line.strip()]
-        return tuple(lines)
+    def loaded_models(self) -> tuple[str, ...] | None:
+        output = _query(["ollama", "ps"])
+        if not output or not output.startswith("NAME"):
+            return None
+        return tuple(line.strip() for line in output.splitlines()[1:] if line.strip())
 
     def disable(self) -> DeviceStatus:
-        status = self.status()
-        if status.display_active:
-            raise SafetyError("RTX обслуживает активный дисплей.")
-        if status.loaded_models:
-            raise SafetyError("Ollama удерживает загруженную модель.")
-        if not status.is_enabled:
+        status = self.status(details=False)
+        if status.is_disabled:
             return status
-        self._elevated_powershell(
-            f"Disable-PnpDevice -InstanceId '{GPU_INSTANCE_ID}' -Confirm:$false"
-        )
-        return self._wait_for_status("Error")
+        models = self.loaded_models()
+        if models is None:
+            raise SafetyError("Не удалось проверить загруженные модели Ollama. Отключение отменено.")
+        if models:
+            raise SafetyError("Ollama удерживает загруженную модель.")
+        display = windows.nvidia_display_active()
+        if display is None:
+            raise SafetyError("Не удалось проверить подключённые дисплеи. Отключение отменено.")
+        if display:
+            raise SafetyError("RTX обслуживает активный дисплей.")
+        return self._switch(False)
 
     def enable(self) -> DeviceStatus:
-        status = self.status()
-        if status.is_enabled:
-            return status
-        self._elevated_powershell(
-            f"Enable-PnpDevice -InstanceId '{GPU_INSTANCE_ID}' -Confirm:$false"
-        )
-        status = self._wait_for_status("OK")
-        self.ensure_power_limit()
-        return self.status()
+        status = self.status(details=False)
+        return status if status.is_enabled else self._switch(True)
+
+    def _switch(self, enabled: bool) -> DeviceStatus:
+        try:
+            result = windows.set_device_enabled(GPU_INSTANCE_ID, enabled)
+        except OSError as error:
+            if getattr(error, "winerror", None) == 1223:
+                raise ControllerError("Запрос прав администратора отменён. Можно повторить действие.") from error
+            raise ControllerError(f"Не удалось переключить RTX. {error}") from error
+        if result == 3010:
+            raise ControllerError("Для завершения операции требуется перезагрузка Windows.")
+        if result:
+            raise ControllerError(f"PnPUtil не смог переключить RTX (код {result}).")
+
+        expected = 0 if enabled else windows.CM_PROB_DISABLED
+        deadline = time.monotonic() + SWITCH_TIMEOUT_S
+        while True:
+            problem = self._problem()
+            if problem == expected or problem not in (0, windows.CM_PROB_DISABLED, windows.NOT_STARTED):
+                return self._snapshot(problem, details=False)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ControllerError(f"Состояние RTX не изменилось за {SWITCH_TIMEOUT_S} секунд.")
+            time.sleep(min(0.25, remaining))
 
     def power_limits(self) -> PowerLimits | None:
-        try:
-            result = subprocess.run(
-                ["nvidia-smi", "-q", "-d", "POWER"],
-                capture_output=True,
-                creationflags=CREATE_NO_WINDOW,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                check=False,
-                timeout=QUERY_TIMEOUT_S,
-            )
-        except subprocess.TimeoutExpired:
+        output = _query(["nvidia-smi", "-q", "-d", "POWER"])
+        if not output:
             return None
-        if result.returncode or not result.stdout.strip():
-            return None
-        limits = parse_nvidia_smi_power_query(result.stdout)
+        limits = parse_nvidia_smi_power_query(output)
         if limits.current_w is None and limits.max_w is None:
             return None
         return limits
 
-    def ensure_power_limit(self, watts: int | None = None) -> DeviceStatus:
-        target = ensure_power_limit_default() if watts is None else watts
-        from .settings import set_power_limit_watts
-
-        target = set_power_limit_watts(target)
-        limits = self.power_limits()
-        if not (limits and limits_meet_target(limits, target)):
-            self._apply_nvidia_smi_power_limit(target)
-        try:
-            self._ensure_lenovo_max_performance()
-        except ControllerError:
-            pass
-        return self.status()
-
-    def _apply_nvidia_smi_power_limit(self, watts: int) -> bool:
-        command = build_nvidia_smi_command(watts)
-        try:
-            result = subprocess.run(
-                command,
-                capture_output=True,
-                creationflags=CREATE_NO_WINDOW,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                check=False,
-                timeout=QUERY_TIMEOUT_S,
-            )
-        except subprocess.TimeoutExpired:
+    def ensure_power_limit(self) -> bool:
+        """Best effort only. Never request elevation or modify firmware for TGP."""
+        if self._problem() != 0:
             return False
-        return result.returncode == 0 and nvidia_smi_apply_succeeded(result.stdout, result.stderr)
-
-    def _ensure_lenovo_max_performance(self) -> None:
-        current = self._lenovo_ac_thermal_mode()
-        if current == LENOVO_MAX_PERFORMANCE:
-            return
-        self._elevated_powershell(build_lenovo_max_performance_script())
-
-    def _lenovo_ac_thermal_mode(self) -> str | None:
-        script = (
-            "Get-CimInstance -Namespace root\\wmi -ClassName Lenovo_BiosSetting | "
-            "ForEach-Object { [string]$_.CurrentSetting }"
-        )
-        try:
-            result = subprocess.run(
-                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
-                capture_output=True,
-                creationflags=CREATE_NO_WINDOW,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                check=False,
-                timeout=QUERY_TIMEOUT_S,
-            )
-        except subprocess.TimeoutExpired:
-            return None
-        if result.returncode:
-            return None
-        return parse_lenovo_bios_settings(result.stdout).get(LENOVO_AC_THERMAL_ITEM)
-
-    def _wait_for_status(self, expected_status: str) -> DeviceStatus:
-        for _ in range(15):
-            status = self.status()
-            if status.status == expected_status:
-                return status
-            time.sleep(2)
-        raise ControllerError(f"RTX не перешла в состояние {expected_status} за 30 секунд.")
-
-    def _powershell_json(self, script: str) -> dict[str, object]:
-        try:
-            result = subprocess.run(
-                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
-                capture_output=True,
-                creationflags=CREATE_NO_WINDOW,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                check=False,
-                timeout=QUERY_TIMEOUT_S,
-            )
-        except subprocess.TimeoutExpired as error:
-            raise ControllerError(f"Таймаут PowerShell: {error}") from error
-        if result.returncode:
-            raise ControllerError(result.stderr.strip() or "Не удалось прочитать статус RTX.")
-        return json.loads(result.stdout)
-
-    def _elevated_powershell(self, script: str) -> None:
-        encoded_script = base64.b64encode(
-            f"$ErrorActionPreference = 'Stop'; {script}".encode("utf-16le")
-        ).decode("ascii")
-        command = (
-            "$process = Start-Process -FilePath powershell.exe -Verb RunAs -Wait -PassThru -WindowStyle Hidden "
-            f"-ArgumentList '-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand {encoded_script}'; "
-            "exit $process.ExitCode"
-        )
-        try:
-            result = subprocess.run(
-                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
-                capture_output=True,
-                creationflags=CREATE_NO_WINDOW,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                check=False,
-                timeout=ELEVATED_TIMEOUT_S,
-            )
-        except subprocess.TimeoutExpired as error:
-            raise ControllerError(f"Таймаут PowerShell с повышением прав: {error}") from error
-        if result.returncode:
-            raise ControllerError(result.stderr.strip() or "Операция RTX отменена или завершилась с ошибкой.")
+        target = ensure_power_limit_default()
+        limits = self.power_limits()
+        if limits and limits_meet_target(limits, target):
+            return True
+        output = _query(build_nvidia_smi_command(target))
+        return output is not None and nvidia_smi_apply_succeeded(output, "")
 
     def _telemetry(self) -> Telemetry | None:
+        output = _query([
+            "nvidia-smi",
+            "--query-gpu=pstate,power.draw,temperature.gpu,utilization.gpu,memory.used",
+            "--format=csv,noheader,nounits",
+        ])
+        if not output:
+            return None
         try:
-            result = subprocess.run(
-                [
-                    "nvidia-smi",
-                    "--query-gpu=pstate,power.draw,temperature.gpu,utilization.gpu,memory.used",
-                    "--format=csv,noheader,nounits",
-                ],
-                capture_output=True,
-                creationflags=CREATE_NO_WINDOW,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                check=False,
-                timeout=QUERY_TIMEOUT_S,
-            )
-        except subprocess.TimeoutExpired:
+            row = next(csv.reader([output.splitlines()[0]], skipinitialspace=True))
+            pstate, power, temperature, utilization, memory = row
+            values = tuple(map(float, (power, temperature, utilization, memory)))
+        except (ValueError, csv.Error, StopIteration):
             return None
-        if result.returncode or not result.stdout.strip():
+        if not all(map(math.isfinite, values)):
             return None
-        row = next(csv.reader([result.stdout.splitlines()[0]], skipinitialspace=True))
-        return Telemetry(
-            pstate=row[0],
-            power_w=float(row[1]),
-            temperature_c=float(row[2]),
-            utilization_percent=float(row[3]),
-            memory_mib=float(row[4]),
-        )
+        return Telemetry(pstate, *values)
